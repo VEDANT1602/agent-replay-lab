@@ -2,7 +2,7 @@
 
 A receiving service can commit a delivery and lose the acknowledgement. On retry, it needs to recognize the delivery it has already accepted. This four-task SQLite example records both sides: the sender's outbox and the receiver's durable inbox.
 
-In the acknowledgement-loss trace the receiver rejects one duplicate. In a separate lease race the former worker tries to complete after its replacement has claimed the task. Its fencing token is stale. Both outcomes are visible in the [fault traces](results/fault-replay.json) and [engine tests](tests/test_engine.py). Restarts in this experiment close and reopen connections within one Python process.
+In the acknowledgement-loss trace the receiver recognizes one redelivery and applies its effect only once. In a separate lease race the former worker tries to complete after its replacement has claimed the task. Its fencing token is stale. Both outcomes are visible in the [fault traces](results/fault-replay.json) and [engine tests](tests/test_engine.py). Restarts in this experiment close and reopen connections within one Python process.
 
 ## Recovery boundaries
 

@@ -1,12 +1,10 @@
 # Agent Replay Lab
 
-**A workflow should survive a stopped worker without forgetting what already happened.**
+A receiving service can commit a delivery and lose the acknowledgement. On retry, it needs to recognize the delivery it has already accepted. This four-task SQLite example records both sides: the sender's outbox and the receiver's durable inbox.
 
-I built a small recovery harness to make that claim testable. It runs a four-task dependency graph and simulates a worker restart by orderly closing and reopening database connections at specific execution boundaries within the same Python process. It records the work and effects that happen afterward. SQLite holds the workflow, leases, budget reservations, and outbox; a second database represents a destination that supports durable deduplication.
+In the acknowledgement-loss trace the receiver rejects one duplicate. In a separate lease race the former worker tries to complete after its replacement has claimed the task. Its fencing token is stale. Both outcomes are visible in the [fault traces](results/fault-replay.json) and [engine tests](tests/test_engine.py). Restarts in this experiment close and reopen connections within one Python process.
 
-This is an original engineering portfolio experiment by Vedant Thaker. The adapters are deterministic Python functions. There are no model calls, cloud deployments, paid services, or customer records.
-
-## The decision behind the project
+## Recovery boundaries
 
 An agent loop can look correct while it remains in one process. The difficult question is what happens after a result is computed, after a result is committed, or after a destination accepts an event but the sender misses the acknowledgement.
 

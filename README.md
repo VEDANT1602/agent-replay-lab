@@ -1,14 +1,10 @@
 # Agent Replay Lab
 
-A receiving service can commit a delivery and lose the acknowledgement. On retry, it needs to recognize the delivery it has already accepted. This four-task SQLite example records both sides: the sender's outbox and the receiver's durable inbox.
+The receiver has already applied the `summary` task when the worker restarts. The sender still has an unacknowledged event in its outbox and sends it again. On this second delivery the receiver finds the original receipt in SQLite and acknowledges the event without applying the effect twice. The saved run is labeled `after_receiver_before_ack`. [Replay trace](results/fault-replay.json)
 
-In the acknowledgement-loss trace the receiver recognizes one redelivery and applies its effect only once. In a separate lease race the former worker tries to complete after its replacement has claimed the task. Its fencing token is stale. Both outcomes are visible in the [fault traces](results/fault-replay.json) and [engine tests](tests/test_engine.py). Restarts in this experiment close and reopen connections within one Python process.
+There are two transactions to inspect. The worker commits a task result and its outbox event together. The receiver commits its effect and its inbox receipt together. The lease test covers a different failure: an expired worker tries to finish `normalize` after a replacement has already claimed it. Its old token cannot commit the result. [Workflow engine](replaylab/engine.py) · [Engine tests](tests/test_engine.py)
 
-## Recovery boundaries
-
-An agent loop can look correct while it remains in one process. The difficult question is what happens after a result is computed, after a result is committed, or after a destination accepts an event but the sender misses the acknowledgement.
-
-My approach is **reserve → lease → execute → commit → deliver → reconcile**. Each step has a storage boundary and a failure case. A retry can repeat computation; it must not silently overwrite a newer worker's state or spend the same remaining budget twice.
+## Where a restart can interrupt delivery
 
 ```mermaid
 flowchart LR
@@ -33,9 +29,7 @@ The checked-in [raw result and full traces](results/fault-replay.json) come from
 | After committed result | 6 / 4 | 2 / 0 |
 | Receiver accepts, sender misses acknowledgement | 6 / 4 | 2 / 0 |
 
-In the last scenario, the receiver rejects one repeated delivery through its persisted inbox. A separate lease race probe rejects the expired worker's completion after a replacement receives a higher fencing token. The in-memory comparison intentionally loses its completion map on restart and sends effects directly; it is a simple failure demonstration, not a comparison against a mature orchestration product.
-
-The useful outcome is an inspectable recovery contract. The experiment does **not** estimate a production failure rate, throughput, latency, model quality, token savings, or dollar savings. Five hand-selected cases do not establish general reliability.
+The in-memory baseline loses its completion map on restart. In the lost-acknowledgement case it repeats two effects. The durable version still calls the adapter four times across the four tasks and the receiver records four distinct effects. The experiment restarts by closing and reopening connections within one Python process. These five deliberate interruptions give no estimate of a production failure rate.
 
 ## Run it
 

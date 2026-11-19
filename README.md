@@ -1,8 +1,8 @@
 # Agent Replay Lab
 
-The receiver has already applied the `summary` task when the worker restarts. The sender still has an unacknowledged event in its outbox and sends it again. On this second delivery the receiver finds the original receipt in SQLite and acknowledges the event without applying the effect twice. The saved run is labeled `after_receiver_before_ack`. [Replay trace](results/fault-replay.json)
+Say you send a parcel and the delivery notification never comes back. Before sending another one, you'd want to know whether the first one arrived. That's the problem I wanted to isolate in a four-task workflow. In the [saved replay](results/fault-replay.json), the receiver has already applied `summary` when the sender loses its acknowledgement. On restart the sender finds the event in its outbox and tries again. This time the receiver can look up the receipt it wrote on the first delivery.
 
-There are two transactions to inspect. The worker commits a task result and its outbox event together. The receiver commits its effect and its inbox receipt together. The lease test covers a different failure: an expired worker tries to finish `normalize` after a replacement has already claimed it. Its old token cannot commit the result. [Workflow engine](replaylab/engine.py) · [Engine tests](tests/test_engine.py)
+I used two SQLite transactions. The sender writes the task result and the outgoing event together. On the other side, the receiver writes its receipt and applies the local effect together. If you're reading the [engine](replaylab/engine.py), follow one event through both commits. The [lease test](tests/test_engine.py) asks what happens if the original worker wakes up after a replacement has claimed its task. The replacement has a new token, so the old worker can't commit.
 
 ## Where a restart can interrupt delivery
 
@@ -17,23 +17,23 @@ flowchart LR
     G --> B
 ```
 
-## Measured result
+## What happened in the replay
 
-The checked-in [raw result and full traces](results/fault-replay.json) come from five fixed scenarios. Each fault occurs once, at the second task. All four durable tasks finish in every scenario, with four unique receiver effects and no duplicate effects.
+I ran the same four tasks five ways. The first run went straight through. In each of the other four I interrupted the second task once, at a different point, then counted adapter calls and duplicate effects after recovery. Every durable run finished all four tasks and recorded four distinct effects. [Counts and traces](results/fault-replay.json)
 
-| Injected boundary | Adapter calls: in-memory / durable | Duplicate effects: in-memory / durable |
+| Interruption | Adapter calls, in-memory / durable | Duplicate effects, in-memory / durable |
 |---|---:|---:|
-| No fault | 4 / 4 | 0 / 0 |
+| None | 4 / 4 | 0 / 0 |
 | After claim, before adapter | 5 / 4 | 1 / 0 |
 | After adapter, before commit | 6 / 5 | 1 / 0 |
 | After committed result | 6 / 4 | 2 / 0 |
 | Receiver accepts, sender misses acknowledgement | 6 / 4 | 2 / 0 |
 
-The in-memory baseline loses its completion map on restart. In the lost-acknowledgement case it repeats two effects. The durable version still calls the adapter four times across the four tasks and the receiver records four distinct effects. The experiment restarts by closing and reopening connections within one Python process. These five deliberate interruptions give no estimate of a production failure rate.
+The extra adapter call in the third row is worth following. The worker finished the calculation and stopped before it saved the answer. Its replacement had to calculate it again. In the last row the answer *was* saved, and the receiver already had a receipt. Resending that event took no extra adapter call. The in-memory baseline lost its completion map in both cases.
 
 ## Run it
 
-Python 3.11 or later; standard library only. Run from this repository's root:
+From the repository root, use Python 3.11 or later. The lab uses the standard library.
 
 ```bash
 python -m unittest discover -s tests -v
@@ -42,36 +42,39 @@ python -m replaylab run --state-dir .runtime/demo
 python -m replaylab run --state-dir .runtime/demo
 ```
 
-The last command resumes the same workflow. Already completed tasks remain completed; the receiver still contains four effects. The experiment uses temporary databases and a deterministic logical clock, then writes the JSON artifact. The interactive run uses the local wall clock and leaves state under the ignored `.runtime/` directory.
+Run the last two lines against the same directory. On the second run the tasks are already complete and the receiver still has four effects. This demo uses the wall clock and keeps its databases under `.runtime/`. The experiment uses temporary databases and a deterministic logical clock. A restart closes and reopens connections inside one Python process.
 
-## What is enforced
+## What the worker can commit
 
-- A dependency cycle, missing dependency, duplicate task name, or non-allowlisted adapter is rejected before creating the workflow.
-- SQLite `BEGIN IMMEDIATE` serializes claims and reservation changes. The run's `spent + reserved` cannot exceed its declared budget.
-- Every attempt reserves its declared maximum cost before execution. A lost attempt is charged conservatively at lease expiry; its work may or may not have run. Retries consume a new reservation and stop at `max_attempts` or an insufficient remaining budget.
-- Completion requires the stored worker and fencing token plus an unexpired lease. An identical completed result can be acknowledged again; a different result cannot replace it.
-- A completed result and its outbox event commit together. The receiver's inbox receipt and local effect also commit together. Redelivery after a lost acknowledgement is safe for this receiver.
-- Non-transient adapter errors stop retries and block descendants. NaN, infinity, booleans, negative clocks, invalid lease durations, and backward workflow clocks are rejected.
+- The workflow rejects dependency cycles, missing dependencies, duplicate task names and adapters outside the allowlist before it starts.
+- SQLite `BEGIN IMMEDIATE` serializes claims and budget changes. Each attempt reserves its maximum cost up front. The sum of spent and reserved units stays within the run's budget.
+- When a lease expires, the run charges the reservation for the missing attempt. A retry needs a new reservation, remaining budget and an attempt left under `max_attempts`.
+- A worker needs its stored identity, current fencing token and a live lease to complete a task. A repeated acknowledgement of the same completed result is safe. A different result can't overwrite it.
+- A non-transient adapter error stops retries and blocks dependent tasks. The engine rejects NaN, infinity, booleans, negative clocks, invalid lease durations and backward workflow clocks.
 
-`claim()` returning `None` means no task is currently admissible. It can mean completion, a live lease, failed dependencies, or insufficient remaining budget; callers must inspect the snapshot rather than interpret it as success.
+If `claim()` returns `None`, inspect the snapshot. A live lease or an exhausted budget can produce that result even when the workflow has unfinished tasks.
 
-## Read the implementation
+## Notes to self
 
-| File | Purpose |
+Watch the budget as well as the effects. In the after-claim run the interruption came before the adapter did any work. Recovery still charged 11 units for the workflow against 8 in the uninterrupted run. The replacement worker has no record proving the first attempt was free. That's a trade I'd want to price in actual billing units before connecting a provider. [Recorded scenarios](results/fault-replay.json)
+
+For an external destination, the first question I'd ask is whether it can look up a receipt by event ID. Here the receiver controls both writes. An email service, payment processor or HTTP API needs its own idempotency and reconciliation protocol.
+
+## Implementation and scope
+
+| File | What to look for |
 |---|---|
-| [engine.py](replaylab/engine.py) | State transitions, fencing, accounting, outbox, receiver |
-| [experiment.py](replaylab/experiment.py) | Baseline, five injected faults, stale-worker probe, source digests |
-| [workflow.json](data/workflow.json) | Four-task original fixture and declared attempt costs |
-| [tests](tests/) | Concurrent claims, restart recovery, atomic rollback, retry and budget boundaries |
-| [case study](docs/case-study.md) | Design choices, tradeoffs, and what I would change next |
-| [provenance](docs/provenance.md) | Reference credits, authorship, and evidence boundaries |
+| [Engine](replaylab/engine.py) | State transitions, fencing, budget accounting, outbox and receiver |
+| [Experiment](replaylab/experiment.py) | Baseline, interruption points, stale-worker probe and source digests |
+| [Workflow fixture](data/workflow.json) | Four tasks and their declared attempt costs |
+| [Tests](tests/) | Concurrent claims, atomic rollback, restart recovery and retry limits |
+| [Case study](docs/case-study.md) | Design choices and integration tradeoffs |
+| [Provenance](docs/provenance.md) | References, attribution and scope of the evidence |
 
-## Limits that affect a real integration
+The adapters are trusted, allowlisted pure functions. Arbitrary Python would need a sandbox. This lab assumes one shared local filesystem and a consistent nondecreasing clock. A wall-clock jump can stop progress. Heartbeats, network services, authorization and multi-host clock synchronization are outside this experiment. Fencing protects committed workflow state. An expired worker that sends an independent external effect can still cause a duplicate.
 
-Adapters are trusted, allowlisted, pure functions. The registry prevents arbitrary command selection; it is not a sandbox for hostile Python. There is no heartbeat, authorization layer, network service, multi-host clock synchronization, or distributed database. The SQLite deployment assumes one shared local filesystem and a consistent nondecreasing clock; wall-clock jumps can stop progress. Fencing protects committed workflow state, not an external side effect that an expired worker sends independently.
-
-The receiver demonstrates atomic local effects. It does not provide exactly-once email, payments, or arbitrary HTTP requests. A real destination needs its own idempotency protocol and reconciliation process. Synthetic budget units constrain admitted attempts under the supplied worker protocol. `Claim.execute()` is a callable, not a metered sandbox: a custom worker can invoke it multiple times. These units are not provider billing or token enforcement. A production integration would need validated upper bounds, cancellations, metering, and reconciliation with the actual provider.
+Budget units are synthetic. A custom worker can call `Claim.execute()` more than once, so actual provider billing would need metering, validated upper bounds, cancellation and reconciliation. The five runs measure operation counts at specific interruption points. They can't estimate a production failure rate.
 
 ## References
 
-ECC's bounded loops, explicit evaluation criteria, and verification practices motivated the questions, rather than this implementation. The exact conceptual sources and MIT attribution are recorded in [provenance](docs/provenance.md). SQLite's transaction and isolation documentation informs the storage design: [transactions](https://www.sqlite.org/lang_transaction.html), [isolation](https://www.sqlite.org/isolation.html).
+ECC's bounded loops, evaluation criteria and verification practices informed the questions I tested. The [source notes](docs/provenance.md) identify the conceptual references and their MIT attribution. For the SQLite behavior, see [transactions](https://www.sqlite.org/lang_transaction.html) and [isolation](https://www.sqlite.org/isolation.html).

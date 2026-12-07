@@ -1,8 +1,6 @@
 # Provenance and evidence boundaries
 
-Vedant Thaker's portfolio framing uses a decision-first narrative: explain the topic, locate a concrete failure, define a framework, run an experiment, and make the limits visible. The code, fixture, tests, and reports in this repository were created with Codex implementation assistance and reviewed through executable local checks. They are new portfolio work, not historical employer deliverables.
-
-No customer, employer, applicant, financial, or private resume data is included. The numbers in `data/workflow.json` are invented for a deterministic protocol fixture. No paid service, GPU, or model API was used. Budget units are synthetic accounting caps, not observed provider spend.
+Vedant Thaker used Codex to help implement the workflow engine, fixtures and tests. The five replay scenarios use fictional tasks and synthetic budget units.
 
 Conceptual inspiration: [ECC by affaan-m and contributors](https://github.com/affaan-m/ECC), MIT license, pinned at `b38be6a7f6350964d59328b52f0624e1d1d552d1`.
 

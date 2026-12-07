@@ -42,7 +42,7 @@ python -m replaylab run --state-dir .runtime/demo
 python -m replaylab run --state-dir .runtime/demo
 ```
 
-Run the last two lines against the same directory. On the second run the tasks are already complete and the receiver still has four effects. This demo uses the wall clock and keeps its databases under `.runtime/`. The experiment uses temporary databases and a deterministic logical clock. A restart closes and reopens connections inside one Python process.
+Run the last two lines against the same directory. On the second run the tasks are already complete and the receiver still has four effects. This demo uses the wall clock and keeps its databases under `.runtime/`. The experiment uses temporary databases and a deterministic logical clock. The five scenarios reopen connections inside one process. A separate [process-exit regression](tests/test_process_exit.py) stops the sender after the receiver commits and before acknowledgement. A fresh connection then retries the pending event and verifies the receiver still has exactly one effect.
 
 ## What the worker can commit
 
